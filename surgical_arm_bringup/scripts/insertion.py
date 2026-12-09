@@ -173,7 +173,7 @@ def create_kortex_client(ip, user, pw):
 
 # ee_link (bracelet_link) → assembly_tip offset, expressed in the ee_link frame.
 # Mirrors surgical_arm_description/thesis_ee/urdf/thesis_ee_macro.xacro:
-#   <joint name="assembly_tip_joint"> <origin xyz="0.108 -0.008 -0.411"/>
+#   <joint name="assembly_tip_joint"> <origin xyz="0.0985 -0.0065 -0.411"/>
 # If you change the xacro, change this too.
 
 
@@ -848,7 +848,7 @@ class AngledInserter(Node):
                 }
             else:
                 self.get_logger().warn("Could not lookup tf ee_link -> tip_link, using default offset.")
-                self._assembly_tip_offset = {"x": 0.108, "y": -0.008, "z": -0.411}
+                self._assembly_tip_offset = {"x": 0.0985, "y": -0.0065, "z": -0.411}
         return self._assembly_tip_offset
 
     def _get_frame_offset(self, frame):

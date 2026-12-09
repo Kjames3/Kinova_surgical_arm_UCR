@@ -80,8 +80,12 @@
         </material>
       </visual>
 
+      <!-- Same placement as the Full_Assembly visual above.  Until 2026-12-08 this
+           kept the pen-era origin (rpy 0 1.5708 -1.5708), which put the shape
+           ~53 cm sideways from the wrist, so MoveIt never checked the real tool.
+           The mesh stops ~19 mm short of the needle end (assembly_tip). -->
       <collision>
-        <origin xyz="0 0 0" rpy="0 1.5707963 -1.5707963"/>
+        <origin xyz="-0.110 -0.025 -0.202" rpy="0 0 0"/>
         <geometry>
           <mesh filename="package://kortex_description/grippers/thesis_ee/meshes/Full_Assembly.STL"
                 scale="0.001 0.001 0.001"/>
@@ -128,12 +132,16 @@
          rotated 90 deg between them, solved from bracelet_link poses alone:
            tip = (0.1081, -0.0082, -0.4110) m, the two poses agree to 1.5 mm.
          Z was fixed from the touch height (board top -0.025 m + 1 mm).
-         Redo this two-touch test whenever the tool is remounted. -->
+         Redo this two-touch test whenever the tool is remounted.
+
+         Remounted tool, updated 2026-12-08: XY (0.108, -0.008) -> (0.0985, -0.0065).
+         Wrist-turn check (yaw 0/+45/-45 over one point): the needle end moved
+         12.6 mm with the old XY and 0.9 mm with the new one. Z unchanged. -->
     <link name="${prefix}assembly_tip"/>
     <joint name="${prefix}assembly_tip_joint" type="fixed">
       <parent link="bracelet_link"/>
       <child  link="${prefix}assembly_tip"/>
-      <origin xyz="0.108 -0.008 -0.411" rpy="0 0 0"/>
+      <origin xyz="0.0985 -0.0065 -0.411" rpy="0 0 0"/>
     </joint>
 
   </xacro:macro>
