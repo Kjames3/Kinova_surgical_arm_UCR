@@ -147,6 +147,32 @@ def _safe_destroy_windows():
     except cv2.error:
         pass
 
+def estimate_charuco_pose(frame, board, K, D, min_corners):
+    """Pose of a ChArUco board in the camera frame.
+
+    Returns (ok, rvec, tvec, rms_px, n_corners, corners, ids). The board frame
+    is OpenCV's (origin at one outer board corner), which is as good as any
+    other rigid frame for AX=XB. Corners must span at least two rows and two
+    columns: collinear points do not constrain the pose.
+    """
+    corners, ids, _, _ = cv2.aruco.CharucoDetector(board).detectBoard(frame)
+    n = 0 if ids is None else len(ids)
+    if n < min_corners:
+        return False, None, None, None, n, corners, ids
+    object_points, image_points = board.matchImagePoints(corners, ids)
+    xy = object_points.reshape(-1, 3)[:, :2]
+    if len(np.unique(xy[:, 0].round(4))) < 2 or len(np.unique(xy[:, 1].round(4))) < 2:
+        return False, None, None, None, n, corners, ids
+    ok, rvec, tvec = cv2.solvePnP(
+        object_points, image_points, K, D, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok:
+        return False, None, None, None, n, corners, ids
+    projected, _ = cv2.projectPoints(object_points, rvec, tvec, K, D)
+    errors = projected.reshape(-1, 2) - image_points.reshape(-1, 2)
+    rms = float(np.sqrt(np.mean(np.sum(errors ** 2, axis=1))))
+    return True, rvec, tvec, rms, n, corners, ids
+
+
 class UnifiedCameraCalibrationNode(Node):
     def __init__(self, args):
         super().__init__("unified_camera_calibration_node")
@@ -177,6 +203,12 @@ class UnifiedCameraCalibrationNode(Node):
             
         aruco_dict = cv2.aruco.getPredefinedDictionary(dict_id)
         self.detector = cv2.aruco.ArucoDetector(aruco_dict, cv2.aruco.DetectorParameters())
+        self.charuco_board = None
+        if self.args.target_type == "charuco":
+            self.charuco_board = cv2.aruco.CharucoBoard(
+                (self.args.charuco_cols, self.args.charuco_rows),
+                self.args.square_size, self.args.charuco_marker_size,
+                aruco_dict)
         
         # Define 3D coordinate points of a single marker in its local frame.
         msize = self.args.marker_size
@@ -483,6 +515,30 @@ class UnifiedCameraCalibrationNode(Node):
             cv2.putText(vis, "Waiting for CameraInfo", (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
             return False, None, None, vis
+
+        if self.args.target_type == "charuco":
+            vis = frame.copy()
+            ok, rvec, tvec, rms, n, corners, ids = estimate_charuco_pose(
+                frame, self.charuco_board, K, D, self.args.min_charuco_corners)
+            if n:
+                cv2.aruco.drawDetectedCornersCharuco(vis, corners, ids)
+            if not ok or rms > self.args.max_reprojection_error_px:
+                text = (f"ChArUco: {n}/{self.args.min_charuco_corners} corners"
+                        if not ok else f"ChArUco rejected: RMS {rms:.2f}px")
+                cv2.putText(vis, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.8, (0, 0, 255), 2)
+                return False, None, None, vis
+            cv2.drawFrameAxes(vis, K, D, rvec, tvec, self.args.square_size)
+            cv2.putText(vis, f"ChArUco OK: {n} corners, RMS {rms:.2f}px",
+                        (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cam_frame = (self.detected_camera_frame
+                         if self.detected_camera_frame
+                         else self.default_camera_frame)
+            R_target2cam, _ = cv2.Rodrigues(rvec)
+            self.broadcast_matrix_as_tf(
+                R_target2cam, tvec.flatten(), cam_frame, "live_calib_marker")
+            return True, rvec, tvec, vis
+
         corners, ids, _ = self.detector.detectMarkers(frame)
 
         if ids is None:
@@ -1314,7 +1370,7 @@ class UnifiedCameraCalibrationNode(Node):
                 cv2.imwrite(os.path.join(self.args.save_dir, f"pose_{idx+1:02d}_NO_MARKER.png"), frame)
             return False
             
-        rvec, tvec, vis, _ = best_frame_data
+        rvec, tvec, vis, raw = best_frame_data
         ok_tf, rot_g2b, t_g2b = self.get_robot_pose()
         if not ok_tf:
             self.get_logger().error("  [Capture Fail] Could not query robot transform from TF.")
@@ -1322,6 +1378,7 @@ class UnifiedCameraCalibrationNode(Node):
             
         # Record sample
         cv2.imwrite(os.path.join(self.args.save_dir, f"pose_{idx+1:02d}_ok.png"), vis)
+        cv2.imwrite(os.path.join(self.args.save_dir, f"pose_{idx+1:02d}_raw.png"), raw)
         R_marker2cam, _ = cv2.Rodrigues(rvec)
         
         self.R_g2b.append(rot_g2b)
@@ -1330,6 +1387,11 @@ class UnifiedCameraCalibrationNode(Node):
         self.t_t2c.append(tvec.flatten())
         
         self.sample_count += 1
+        # Keep the raw pose pairs: a rejected or aborted run can still be
+        # re-solved offline.
+        np.savez(os.path.join(self.args.save_dir, "samples.npz"),
+                 R_g2b=self.R_g2b, t_g2b=self.t_g2b,
+                 R_t2c=self.R_t2c, t_t2c=self.t_t2c)
         self.get_logger().info(f"  [Sample Captured #{self.sample_count}] Pose: {t_g2b[0]:.3f}, {t_g2b[1]:.3f}, {t_g2b[2]:.3f} | Sharpness = {best_sharpness:.1f}")
         return True
 
@@ -1520,7 +1582,13 @@ class UnifiedCameraCalibrationNode(Node):
             f.write("target:\n")
             f.write(f"  type: {self.args.target_type}\n")
             f.write(f"  aruco_dictionary: {self.args.aruco_dict}\n")
-            f.write(f"  marker_size_m: {self.args.marker_size:.8f}\n")
+            if self.args.target_type == "charuco":
+                f.write(f"  squares_x: {self.args.charuco_cols}\n")
+                f.write(f"  squares_y: {self.args.charuco_rows}\n")
+                f.write(f"  square_size_m: {self.args.square_size:.8f}\n")
+                f.write(f"  marker_size_m: {self.args.charuco_marker_size:.8f}\n")
+            else:
+                f.write(f"  marker_size_m: {self.args.marker_size:.8f}\n")
             if self.args.target_type == "grid":
                 f.write(f"  rows: {self.args.grid_rows}\n")
                 f.write(f"  cols: {self.args.grid_cols}\n")
@@ -1851,9 +1919,19 @@ def main():
                         help="Camera frame name for custom camera setup")
     
     # Target calibration board parameters
-    parser.add_argument("--target-type", choices=["single", "grid"],
+    parser.add_argument("--target-type", choices=["single", "grid", "charuco"],
                         default="single",
-                        help="Use one/legacy markers or a measured planar grid (default: single)")
+                        help="Use one/legacy markers, a measured planar grid or a ChArUco board (default: single)")
+    parser.add_argument("--charuco-cols", type=int, default=5,
+                        help="ChArUco squares across (default: 5)")
+    parser.add_argument("--charuco-rows", type=int, default=7,
+                        help="ChArUco squares down (default: 7)")
+    parser.add_argument("--square-size", type=float, default=0.033,
+                        help="ChArUco chessboard square side in meters (default: 0.033)")
+    parser.add_argument("--charuco-marker-size", type=float, default=0.019,
+                        help="ChArUco marker side in meters (default: 0.019)")
+    parser.add_argument("--min-charuco-corners", type=int, default=8,
+                        help="Minimum ChArUco chessboard corners for a valid frame (default: 8)")
     parser.add_argument("--grid-cols", type=int, default=4,
                         help="Number of marker columns for --target-type grid")
     parser.add_argument("--grid-rows", type=int, default=3,
@@ -1900,6 +1978,16 @@ def main():
         parser.error("--min-samples must be >= 4")
     if args.marker_size <= 0.0:
         parser.error("--marker-size must be positive")
+    if args.target_type == "charuco":
+        if args.charuco_cols < 3 or args.charuco_rows < 3:
+            parser.error("--charuco-cols and --charuco-rows must be at least 3")
+        if not 0.0 < args.charuco_marker_size < args.square_size:
+            parser.error(
+                "--charuco-marker-size must be positive and smaller than --square-size")
+        corner_count = (args.charuco_cols - 1) * (args.charuco_rows - 1)
+        if not 4 <= args.min_charuco_corners <= corner_count:
+            parser.error(
+                f"--min-charuco-corners must be between 4 and {corner_count}")
     if args.target_type == "grid":
         if args.grid_cols < 1 or args.grid_rows < 1:
             parser.error("--grid-cols and --grid-rows must be positive")
