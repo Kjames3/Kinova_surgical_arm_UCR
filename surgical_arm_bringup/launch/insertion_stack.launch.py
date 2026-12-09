@@ -16,7 +16,8 @@ relative to this file (realpath), never through the package::
 Arguments (all use_* default true): robot_ip, use_arm, use_wrist_cam,
 use_front_cam, use_fusion, use_planning_scene, front_cam_serial,
 sensors_delay_s (3.0, cameras/extrinsic/fusion start after the arm),
-planning_scene_delay_s (20.0, after move_group), front_cam_calibration.
+planning_scene_delay_s (20.0, after move_group), front_cam_calibration,
+container_x, container_y, container_z_from_table (glass position in the scene).
 
 front_cam_calibration: YAML with translation{x,y,z} and a quaternion under
 rotation_quat / rotation / rotation_quaternion, base_link -> color optical
@@ -172,6 +173,11 @@ def generate_launch_description():
         ('planning_scene_delay_s', '20.0', 'Delay of planning scene script'),
         ('front_cam_calibration', '',
          'Hand-eye YAML (base_link -> color optical frame); empty = STALE'),
+        # Glass at the marker-plate centre, standing on the plate (2026-12-08).
+        # Not tracked live: update these if the plate or glass is moved.
+        ('container_x', '0.4937', 'Glass container centre X (m)'),
+        ('container_y', '-0.2374', 'Glass container centre Y (m)'),
+        ('container_z_from_table', '0.005', 'Glass bottom above table (m)'),
     ]
     ld = LaunchDescription([DeclareLaunchArgument(n, default_value=v, description=d)
                             for n, v, d in defaults])
@@ -206,6 +212,9 @@ def generate_launch_description():
     ld.add_action(TimerAction(period=lc('sensors_delay_s'), actions=sensors))
 
     scene = _script('setup_planning_scene.py',
+                    '-p', ['container_x:=', lc('container_x')],
+                    '-p', ['container_y:=', lc('container_y')],
+                    '-p', ['container_z_from_table:=', lc('container_z_from_table')],
                     condition=IfCondition(lc('use_planning_scene')))
     ld.add_action(TimerAction(period=lc('planning_scene_delay_s'), actions=[scene]))
     return ld

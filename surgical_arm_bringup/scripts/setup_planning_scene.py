@@ -32,7 +32,8 @@ Parameters
   table_thickness(float, default 0.05)  : table box height in metres
   table_z_surface(float, default -0.03) : Z of the table surface in world frame
 
-  pole_enabled   (bool,  default true)  : add the pole collision object
+  pole_enabled   (bool,  default false) : add the pole collision object (the pole
+                                          now stands beyond the robot's reach)
   pole_x         (float, default 0.384) : pole centre X in world frame
   pole_y         (float, default 0.381) : pole centre Y in world frame
   pole_height    (float, default 1.0)   : pole height in metres
@@ -88,7 +89,7 @@ class PlanningSceneSetup(Node):
         self.declare_parameter("table_thickness", 0.05)
         self.declare_parameter("table_z_surface", -0.03)
 
-        self.declare_parameter("pole_enabled", True)
+        self.declare_parameter("pole_enabled", False)  # moved out of reach (2026-12-08)
         self.declare_parameter("pole_x",       0.384)
         self.declare_parameter("pole_y",       0.381)
         self.declare_parameter("pole_height",  1.0)
